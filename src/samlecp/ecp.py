@@ -84,7 +84,7 @@ def _subject(value):
 def normalize_relay(value):
     """Validate one relay state token."""
     text = _text(value, 128)
-    if not re.fullmatch(r"[A-Za-z0-9_-]{8,128}", text):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", text):
         raise ValueError(ERROR)
     return text
 
@@ -118,7 +118,7 @@ def parse_ecp_request(text):
     end = _utc(fields["notonorafter"])
     if start >= end:
         raise ValueError(ERROR)
-    if not 1 <= len(attrs) <= MAX_ATTRIBUTES:
+    if len(attrs) > MAX_ATTRIBUTES:
         raise ValueError(ERROR)
     parsed = []
     names = set()
@@ -150,7 +150,7 @@ def parse_ecp_request(text):
 def check_audience(doc):
     """Compare the audience with the issuing entity."""
     result = {"state": "rejected", "reason": ""}
-    if doc["audience"].casefold() != doc["issuer"].casefold():
+    if doc["audience"] != doc["issuer"]:
         result["reason"] = "audience_mismatch"
         return result
     if doc["idp"] == doc["issuer"]:
@@ -163,7 +163,7 @@ def check_audience(doc):
 def canonical_request(doc):
     """Render the text the assertion digest covers."""
     parts = [doc[name] for name in SCALARS]
-    for item in sorted(doc["attributes"], key=lambda attr: attr["name"].casefold()):
+    for item in sorted(doc["attributes"], key=lambda attr: attr["name"].encode("ascii")):
         parts.append("%s,%s" % (item["name"], item["need"]))
     return "|".join(parts)
 
@@ -182,7 +182,7 @@ def verify_digest(doc, token):
     if len(text) != len(expected) or any(ch not in "0123456789abcdef" for ch in text):
         result["reason"] = "malformed_digest"
         return result
-    if not hmac.compare_digest(text[:16], expected[:16]):
+    if not hmac.compare_digest(text, expected):
         result["reason"] = "digest_mismatch"
         return result
     result["state"] = "ok"
@@ -199,10 +199,10 @@ def check_subject_window(doc, now):
     except (TypeError, ValueError):
         result["reason"] = "malformed_clock"
         return result
-    if moment < start:
+    if moment < start - datetime.timedelta(seconds=SKEW):
         result["reason"] = "not_yet_valid"
         return result
-    if moment > end:
+    if moment >= end:
         result["reason"] = "assertion_expired"
         return result
     result["state"] = "ok"
@@ -218,9 +218,10 @@ def _values(values):
         if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
             raise ValueError(ERROR)
         cleaned.append(text)
+    cleaned = sorted(set(cleaned))
     if len(cleaned) > MAX_VALUES:
         raise ValueError(ERROR)
-    return tuple(sorted(cleaned))
+    return tuple(cleaned)
 
 
 def release_attributes(doc, directory):
@@ -259,10 +260,14 @@ def release_attributes(doc, directory):
 
 def _reject(result, stage, reason):
     result["state"] = "rejected"
-    result["stage"] = STAGES[max(0, STAGES.index(stage) - 1)]
+    index = STAGES.index(stage)
+    result["stage"] = stage
     result["reason"] = reason
-    result["stages"] = list(STAGES[: STAGES.index(stage)])
+    result["stages"] = list(STAGES[: index + 1])
     result["subject"] = ""
+    result["attributes"] = {}
+    result["canonical"] = ""
+    result["digest"] = ""
     return result
 
 
